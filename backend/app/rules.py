@@ -125,13 +125,16 @@ def check_cancel(user: dict, appt: Appointment, now: datetime) -> None:
                             f"{config.CANCEL_CUTOFF_HOURS} hours before they start.")
 
 
-def check_complete(user: dict, appt: Appointment, now: datetime) -> None:
+def check_complete(user: dict, appt: Appointment, now: datetime,
+                   doctor_note: Optional[str] = None) -> None:
     if user["role"] != "doctor":
         raise RuleViolation("not_allowed", "Only the doctor can mark a visit as completed.", 403)
     if appt.doctor_id != user["id"]:
         raise RuleViolation("not_your_appointment", "That appointment is not on your schedule.", 403)
     if appt.status != "booked":
         raise RuleViolation("not_active", f"This appointment is already {appt.status}.")
+    if doctor_note is None or not doctor_note.strip():
+        raise RuleViolation("doctor_note_required", "A doctor note is required.", 422)
     if config.COMPLETE_ONLY_AFTER_START and now < appt.start_at:
         raise RuleViolation("too_early", "This visit hasn't started yet.")
 

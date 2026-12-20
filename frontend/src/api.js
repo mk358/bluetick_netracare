@@ -17,16 +17,20 @@ export async function api(path, { method = "GET", body, params } = {}) {
   const qs = params ? "?" + new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null)) : "";
   let res;
   try {
-    res = await fetch(`http://127.0.0.1:8000${path}${qs}`, {
+    res = await fetch(`http://127.0.0.1:8080${path}${qs}`, {
       method,
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
-    throw new Error("Can't reach the clinic server. Is the backend running on port 8000?");
+    throw new Error("Can't reach the clinic server. Is the backend running on port 8080?");
   }
   const data = await res.json().catch(() => null);
   if (res.status === 401 && token) { onUnauthorized(); }
-  if (!res.ok) throw new Error(messageFrom(data, res.status));
+  if (!res.ok) {
+    const error = new Error(messageFrom(data, res.status));
+    if (data?.emergency_response) error.emergencyResponse = data.emergency_response;
+    throw error;
+  }
   return data;
 }

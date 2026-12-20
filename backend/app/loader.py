@@ -16,7 +16,15 @@ from sqlmodel import Session, delete, select
 
 from .db import engine, init_db
 from .config import DATA_PACK_DIR
-from .models import (Doctor, DoctorSpeciality, Holiday, Patient, WeeklySchedule)
+from .models import (
+    Appointment,
+    Doctor,
+    DoctorSpeciality,
+    Holiday,
+    Patient,
+    PatientProfile,
+    WeeklySchedule,
+)
 
 WEEKDAYS = {n: i for i, n in enumerate(
     ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"])}
@@ -31,7 +39,8 @@ def _norm(h: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", h.strip().lower()).strip("_")
 
 
-def _read(path: Path, required: dict[str, list[str]]):
+def _read(path: Path, required: dict[str, list[str]],
+          optional: dict[str, list[str]] | None = None):
     """Yield dicts keyed by canonical names. `required` maps canonical -> aliases."""
     if not path.exists():
         raise DataPackError(f"Missing file: {path}")
@@ -46,6 +55,10 @@ def _read(path: Path, required: dict[str, list[str]]):
                     f"{path.name}: no column for '{canon}' "
                     f"(looked for {[canon, *aliases]}; found {list(headers)})")
             cols[canon] = headers[hit]
+        for canon, aliases in (optional or {}).items():
+            hit = next((a for a in [canon, *aliases] if a in headers), None)
+            if hit is not None:
+                cols[canon] = headers[hit]
         for row in reader:
             if not any((v or "").strip() for v in row.values()):
                 continue
@@ -139,15 +152,96 @@ def load_data_pack(data_dir: Path = DATA_PACK_DIR) -> dict[str, int]:
         # --- patients ---------------------------------------------------
         n = 0
         for r in _read(data_dir / "patients.csv",
-                       {"name": ["patient_name"], "mobile": ["phone", "mobile_number", "phone_number"]}):
+                       {"name": ["patient_name"], "mobile": ["phone", "mobile_number", "phone_number"]},
+                       optional={"year_of_birth": ["birth_year"]}):
             m = clean_mobile(r["mobile"])
             pat = s.exec(select(Patient).where(Patient.mobile == m)).first()
+            year_of_birth = int(r["year_of_birth"]) if r.get("year_of_birth", "").isdigit() else None
             if pat:
                 pat.name = r["name"]
+                pat.year_of_birth = year_of_birth
             else:
-                s.add(Patient(mobile=m, name=r["name"]))
+                s.add(Patient(mobile=m, name=r["name"], year_of_birth=year_of_birth))
             n += 1
         counts["patients"] = n
+
+        # --- data pack 2 ------------------------------------------------
+        pack2 = data_dir.parent / "data-pack-02"
+        if (pack2 / "patient_profiles.csv").exists():
+            n = 0
+            for r in _read(pack2 / "patient_profiles.csv",
+                           {"patient_id": ["patient", "id"],
+                            "general_health": ["health", "general_health"],
+                            "allergies": ["allergy", "allergies"]}):
+                pat = s.exec(select(Patient).where(Patient.id == int(r["patient_id"][1:]))).first()
+                if pat:
+                    profile = s.get(PatientProfile, pat.id)
+                    if not profile:
+                        profile = PatientProfile(patient_id=pat.id)
+                        s.add(profile)
+                    profile.general_health = r["general_health"]
+                    profile.allergies = r["allergies"]
+                    n += 1
+            counts["patient_profiles"] = n
+
+        if (pack2 / "past_visits.csv").exists():
+            n = 0
+            for r in _read(pack2 / "past_visits.csv",
+                           {"patient_id": ["patient"],
+                            "doctor_id": ["doctor"],
+                            "speciality": ["specialty"],
+                            "visit_type": ["type"],
+                            "date": ["visit_date"],
+                            "start_time": ["start", "start_at"],
+                            "end_time": ["end", "end_at"],
+                            "reason": ["appointment_reason"],
+                            "doctor_note": ["note"]}):
+                try:
+                    patient_id = int(r["patient_id"][1:])
+                except (ValueError, TypeError):
+                    continue
+                pat = s.get(Patient, patient_id)
+                doc = ref_to_doc.get(r["doctor_id"].lower())
+                if not doc:
+                    try:
+                        doc = s.get(Doctor, int(r["doctor_id"][1:]))
+                    except (ValueError, TypeError):
+                        doc = None
+                if not pat or not doc:
+                    continue
+                doctor_id = doc.id
+                visit_date = _date(r["date"])
+                start_time = datetime.strptime(r["start_time"], "%H:%M").time()
+                end_time = datetime.strptime(r["end_time"], "%H:%M").time()
+                start_at = datetime.combine(visit_date, start_time)
+                end_at = datetime.combine(visit_date, end_time)
+                visit_type = "followup" if r["visit_type"].lower().replace("-", "_") in (
+                    "followup", "follow_up") else "new"
+                existing = s.exec(select(Appointment).where(
+                    Appointment.patient_id == patient_id,
+                    Appointment.doctor_id == doctor_id,
+                    Appointment.start_at == start_at,
+                    Appointment.status == "completed")).first()
+                if existing:
+                    existing.reason = r["reason"]
+                    existing.doctor_note = r["doctor_note"]
+                    existing.speciality = r["speciality"]
+                    existing.visit_type = visit_type
+                    existing.end_at = end_at
+                else:
+                    s.add(Appointment(
+                        patient_id=patient_id,
+                        doctor_id=doc.id,
+                        speciality=r["speciality"],
+                        visit_type=visit_type,
+                        start_at=start_at,
+                        end_at=end_at,
+                        status="completed",
+                        reason=r["reason"],
+                        doctor_note=r["doctor_note"],
+                    ))
+                n += 1
+            counts["past_visits"] = n
 
         s.commit()
     return counts

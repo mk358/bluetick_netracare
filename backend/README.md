@@ -1,11 +1,25 @@
 # NetraCare backend (iteration 1: database, rules, endpoints)
 
+## Gemini Fact of the Day setup
+Copy `.env.example` to `.env`, set `GEMINI_API_KEY`, and optionally set
+`GEMINI_MODEL`. The key is loaded by the backend and must not be committed.
+
+When Gemini is unavailable or has no API quota, `GET /fact-of-the-day`
+returns the fixed fallback fact and the required caveat.
+
+Doctors can open a patient from their schedule to call
+`GET /doctor/patients/{patient_id}/summary?appointment_id={appointment_id}`.
+The backend verifies that the appointment belongs to the requesting doctor,
+includes that appointment's reason and the patient's recorded profile/history,
+and returns the summary with the full completed-visit notes. If Gemini is
+unavailable, the summary is `Summary unavailable. See the notes below.`
+
 ## Run
 ```bash
 pip install -r requirements.txt
 # copy the 4 CSVs from the data pack into data_pack/
 python -m app.loader            # optional: load now (also runs automatically on first start)
-uvicorn app.main:app --reload   # then open http://127.0.0.1:8000/docs
+uvicorn app.main:app --reload   # then open http://127.0.0.1:8080/docs
 ```
 
 ## Check (R1)
@@ -27,7 +41,7 @@ Tests use stand-in CSVs in `tests/fixtures/` (NOT the real data pack).
 - `app/config.py`  session hours, durations, 30-day window, 2-hour cut-off, `get_now()`
 - `data_pack/`     put the real CSVs here
 
-## Try it in /docs (http://127.0.0.1:8000/docs)
+## Try it in /docs (http://127.0.0.1:8080/docs)
 1. `POST /login` as a patient, a doctor (`doctor_id`, see `GET /doctors/public`) and staff. Click **Authorize** and paste a token.
    Swap tokens to act as a different role.
 2. `GET /slots` (doctor, date, visit_type), then `POST /appointments` with a start time from the list.

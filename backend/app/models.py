@@ -37,6 +37,14 @@ class Patient(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     mobile: str = Field(unique=True, index=True)  # digits only
     name: str
+    year_of_birth: Optional[int] = None
+
+
+class PatientProfile(SQLModel, table=True):
+    patient_id: int = Field(foreign_key="patient.id", primary_key=True)
+    year_of_birth: Optional[int] = None
+    general_health: str = ""
+    allergies: str = ""
 
 
 class Appointment(SQLModel, table=True):
@@ -48,6 +56,20 @@ class Appointment(SQLModel, table=True):
     start_at: NaiveDatetime                  # clinic-local time
     end_at: NaiveDatetime
     status: str = "booked"              # "booked" | "cancelled" | "completed"
+    reason: str = ""
+    doctor_note: Optional[str] = None
+    is_urgent: bool = False
     created_at: NaiveDatetime = Field(default_factory=dt.datetime.now)
     cancelled_by: Optional[str] = None  # "patient" | "staff"
     cancelled_at: Optional[NaiveDatetime] = None
+
+
+class UrgentCase(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    patient_id: int = Field(foreign_key="patient.id", index=True)
+    appointment_id: Optional[int] = Field(default=None, foreign_key="appointment.id")
+    reason: str
+    category: str
+    why: str
+    created_at: NaiveDatetime = Field(default_factory=dt.datetime.now)
+    seen_at: Optional[NaiveDatetime] = None

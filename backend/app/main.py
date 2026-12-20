@@ -9,14 +9,29 @@ from typing import Literal, Optional
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlmodel import Session, col, or_, select
 
 from . import config, rules
 from .auth import SESSIONS, current_user
 from .db import engine, get_session, init_db
 from .loader import DataPackError, clean_mobile, load_data_pack
-from .models import Appointment, Doctor, DoctorSpeciality, Patient
+from .llm import (
+    CAVEAT,
+    EMERGENCY_RESPONSE,
+    SUMMARY_FALLBACK,
+    check_red_flags,
+    get_fact_of_the_day,
+    summarize_patient,
+)
+from .models import (
+    Appointment,
+    Doctor,
+    DoctorSpeciality,
+    Patient,
+    PatientProfile,
+    UrgentCase,
+)
 
 _book_lock = threading.Lock()  # check + insert as one step (single process)
 
@@ -82,6 +97,18 @@ def login(body: LoginIn, s: Session = Depends(get_session)):
     token = secrets.token_hex(16)
     SESSIONS[token] = user
     return {"token": token, **user}
+
+
+@app.get("/fact-of-the-day")
+def fact_of_the_day(previous: str = "", user: dict = Depends(current_user)):
+    if user["role"] != "patient":
+        raise rules.RuleViolation(
+            "not_allowed",
+            "Only patients can request the Fact of the Day.",
+            403,
+        )
+    fact = get_fact_of_the_day(previous)
+    return {"fact": fact, "caveat": CAVEAT}
 
 
 # ------------------------------------------------------------------ doctors
@@ -162,6 +189,7 @@ class BookIn(BaseModel):
     visit_type: Literal["new", "followup"]
     start_at: dt.datetime  # e.g. 2026-11-09T09:00:00 (clinic-local time)
     patient_id: Optional[int] = None  # staff only; patients always book for themselves
+    reason: Optional[str] = None
 
 
 def _out(a: Appointment, s: Session, user: dict) -> dict:
@@ -169,9 +197,15 @@ def _out(a: Appointment, s: Session, user: dict) -> dict:
     out = {"id": a.id, "doctor_id": a.doctor_id, "doctor_name": d.name, "patient_id": a.patient_id,
            "patient_name": p.name, "speciality": a.speciality, "visit_type": a.visit_type,
            "start_at": a.start_at.isoformat(), "end_at": a.end_at.isoformat(), "status": a.status,
-           "cancelled_by": a.cancelled_by}
+           "cancelled_by": a.cancelled_by, "is_urgent": a.is_urgent}
     if user["role"] == "staff":
         out["patient_mobile"] = p.mobile
+    if user["role"] in ("staff", "doctor"):
+        out["reason"] = a.reason
+        out["doctor_note"] = a.doctor_note
+        out["is_urgent"] = a.is_urgent
+    if user["role"] == "doctor":
+        out["patient_name"] = p.name
     return out
 
 
@@ -184,6 +218,28 @@ def _get_appt(s: Session, appt_id: int) -> Appointment:
 
 @app.post("/appointments", status_code=201)
 def book(body: BookIn, user: dict = Depends(current_user), s: Session = Depends(get_session)):
+    reason = (body.reason or "").strip()
+    if not reason:
+        raise rules.RuleViolation(
+            "reason_required",
+            "A reason for the visit is required.",
+            422,
+        )
+    if len(reason) > 300:
+        raise rules.RuleViolation(
+            "reason_too_long",
+            "The reason must be 300 characters or fewer.",
+            422,
+        )
+    try:
+        red_flag = check_red_flags(reason)
+    except Exception:
+        raise rules.RuleViolation(
+            "red_flag_check_failed",
+            "We couldn't check your reason just now. Please try again, or call the clinic if it's urgent.",
+            503,
+        )
+
     if user["role"] == "patient":
         if body.patient_id not in (None, user["id"]):
             raise rules.RuleViolation("not_allowed", "Patients can only book for themselves.", 403)
@@ -198,15 +254,163 @@ def book(body: BookIn, user: dict = Depends(current_user), s: Session = Depends(
     if not doctor:
         raise HTTPException(404, "No such doctor.")
     start = body.start_at.replace(tzinfo=None)
-    with _book_lock:
-        speciality = rules.check_booking(s, doctor=doctor, start_at=start, visit_type=body.visit_type,
-                                         now=config.get_now(), speciality=body.speciality,
-                                         patient_id=patient_id)
-        a = Appointment(patient_id=patient_id, doctor_id=doctor.id, speciality=speciality,
-                        visit_type=body.visit_type, start_at=start,
-                        end_at=start + dt.timedelta(minutes=config.DURATION_MINUTES[body.visit_type]))
-        s.add(a); s.commit(); s.refresh(a)
-    return _out(a, s, user)
+    urgent = None
+    if red_flag.red_flag:
+        if red_flag.category is None:
+            raise rules.RuleViolation(
+                "red_flag_check_failed",
+                "We couldn't check your reason just now. Please try again, or call the clinic if it's urgent.",
+                503,
+            )
+        urgent = UrgentCase(
+            patient_id=patient_id,
+            reason=reason,
+            category=red_flag.category,
+            why=red_flag.why,
+        )
+        s.add(urgent)
+        s.commit()
+        s.refresh(urgent)
+
+    try:
+        with _book_lock:
+            speciality = rules.check_booking(s, doctor=doctor, start_at=start, visit_type=body.visit_type,
+                                             now=config.get_now(), speciality=body.speciality,
+                                             patient_id=patient_id)
+            a = Appointment(patient_id=patient_id, doctor_id=doctor.id, speciality=speciality,
+                            visit_type=body.visit_type, start_at=start,
+                            end_at=start + dt.timedelta(minutes=config.DURATION_MINUTES[body.visit_type]),
+                            reason=reason, is_urgent=red_flag.red_flag)
+            s.add(a); s.commit(); s.refresh(a)
+            if urgent:
+                urgent.appointment_id = a.id
+                s.add(urgent); s.commit()
+    except rules.RuleViolation as exc:
+        payload = {"detail": exc.message, "code": exc.code}
+        if red_flag.red_flag:
+            payload["emergency_response"] = EMERGENCY_RESPONSE
+        return JSONResponse(status_code=exc.status, content=payload)
+
+    out = _out(a, s, user)
+    if red_flag.red_flag:
+        out["emergency_response"] = EMERGENCY_RESPONSE
+        out["urgent_category"] = red_flag.category
+    return out
+
+
+@app.get("/urgent-cases")
+def urgent_cases(user: dict = Depends(current_user), s: Session = Depends(get_session)):
+    rules.check_staff(user)
+    rows = s.exec(
+        select(UrgentCase)
+        .where(UrgentCase.seen_at.is_(None))
+        .order_by(UrgentCase.created_at.desc())
+    ).all()
+    out = []
+    for case in rows:
+        patient = s.get(Patient, case.patient_id)
+        out.append({
+            "id": case.id,
+            "patient_id": case.patient_id,
+            "patient_name": patient.name if patient else "",
+            "reason": case.reason,
+            "category": case.category,
+            "why": case.why,
+            "created_at": case.created_at.isoformat(),
+        })
+    return out
+
+
+@app.post("/urgent-cases/{case_id}/seen")
+def mark_urgent_seen(case_id: int, user: dict = Depends(current_user),
+                     s: Session = Depends(get_session)):
+    rules.check_staff(user)
+    case = s.get(UrgentCase, case_id)
+    if not case:
+        raise HTTPException(404, "No such urgent case.")
+    case.seen_at = config.get_now()
+    s.add(case); s.commit()
+    return {"id": case.id, "seen": True}
+
+
+@app.get("/doctor/patients/{patient_id}/summary")
+def doctor_patient_summary(
+    patient_id: int,
+    appointment_id: int,
+    user: dict = Depends(current_user),
+    s: Session = Depends(get_session),
+):
+    if user["role"] != "doctor":
+        raise rules.RuleViolation("not_allowed", "Only doctors can view patient summaries.", 403)
+
+    patient = s.get(Patient, patient_id)
+    if not patient:
+        raise HTTPException(404, "No such patient.")
+    appointment = s.get(Appointment, appointment_id)
+    if (
+        not appointment
+        or appointment.patient_id != patient_id
+        or appointment.doctor_id != user["id"]
+    ):
+        raise rules.RuleViolation(
+            "not_your_patient",
+            "That patient is not on your schedule.",
+            403,
+        )
+
+    profile = s.get(PatientProfile, patient_id)
+    age = (
+        dt.date.today().year - patient.year_of_birth
+        if patient.year_of_birth
+        else None
+    )
+    completed = s.exec(
+        select(Appointment)
+        .where(
+            Appointment.patient_id == patient_id,
+            Appointment.status == "completed",
+        )
+        .order_by(Appointment.start_at.desc())
+    ).all()
+    history = []
+    for visit in completed:
+        doctor = s.get(Doctor, visit.doctor_id)
+        history.append({
+            "date": visit.start_at.date().isoformat(),
+            "doctor": doctor.name if doctor else "Unknown doctor",
+            "speciality": visit.speciality,
+            "reason": visit.reason,
+            "doctor_note": visit.doctor_note or "",
+        })
+
+    record = {
+        "patient": patient.name,
+        "age": age,
+        "general_health": profile.general_health if profile else "",
+        "allergies": profile.allergies if profile else "",
+        "today_appointment": {
+            "date": appointment.start_at.date().isoformat(),
+            "doctor": s.get(Doctor, appointment.doctor_id).name,
+            "speciality": appointment.speciality,
+            "reason": appointment.reason,
+        },
+        "completed_visits_newest_first": history,
+    }
+    summary = summarize_patient(record)
+    if not summary:
+        summary = SUMMARY_FALLBACK
+    return {
+        "patient_id": patient.id,
+        "patient_name": patient.name,
+        "summary": summary,
+        "appointment_reason": appointment.reason,
+        "profile": {
+            "age": age,
+            "general_health": record["general_health"],
+            "allergies": record["allergies"],
+        },
+        "history": history,
+    }
 
 
 @app.get("/appointments")
@@ -235,10 +439,25 @@ def cancel(appt_id: int, user: dict = Depends(current_user), s: Session = Depend
     return _out(a, s, user)
 
 
+class CompleteIn(BaseModel):
+    doctor_note: Optional[str] = None
+
+    @field_validator("doctor_note")
+    @classmethod
+    def note_not_blank(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
 @app.post("/appointments/{appt_id}/complete")
-def complete(appt_id: int, user: dict = Depends(current_user), s: Session = Depends(get_session)):
+def complete(appt_id: int, body: Optional[CompleteIn] = None, user: dict = Depends(current_user),
+             s: Session = Depends(get_session)):
     a = _get_appt(s, appt_id)
-    rules.check_complete(user, a, config.get_now())
+    body = body or CompleteIn()
+    rules.check_complete(user, a, config.get_now(), body.doctor_note)
     a.status = "completed"
+    a.doctor_note = body.doctor_note
     s.add(a); s.commit(); s.refresh(a)
     return _out(a, s, user)

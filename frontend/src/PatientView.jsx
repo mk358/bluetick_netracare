@@ -8,9 +8,30 @@ export default function PatientView() {
   const [mine, setMine] = useState([]);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const [fact, setFact] = useState("");
+  const [caveat, setCaveat] = useState("");
+  const [factLoading, setFactLoading] = useState(false);
 
   const refresh = useCallback(() => api("/appointments").then(setMine).catch((e) => setError(e.message)), []);
   useEffect(() => { api("/doctors").then(setDoctors).catch((e) => setError(e.message)); refresh(); }, [refresh]);
+  useEffect(() => {
+    api("/fact-of-the-day")
+      .then((data) => { setFact(data.fact); setCaveat(data.caveat); })
+      .catch((e) => setError(e.message));
+  }, []);
+
+  async function refreshFact() {
+    setFactLoading(true);
+    try {
+      const data = await api("/fact-of-the-day", { params: { previous: fact } });
+      setFact(data.fact);
+      setCaveat(data.caveat);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setFactLoading(false);
+    }
+  }
 
   async function cancel(a) {
     setError(""); setNote("");
@@ -22,6 +43,14 @@ export default function PatientView() {
   return (
     <div className="cols">
       <div>
+        <section className="panel" aria-label="Fact of the Day">
+          <h2>Fact of the Day</h2>
+          {fact && <p>{fact}</p>}
+          {caveat && <p className="muted">{caveat}</p>}
+          <button type="button" className="link" onClick={refreshFact} disabled={factLoading}>
+            {factLoading ? "Refreshing..." : "Refresh"}
+          </button>
+        </section>
         {doctors.length > 0 && <BookingForm doctors={doctors} onBooked={refresh} />}
         <section className="panel">
           <h2>Our doctors</h2>

@@ -27,41 +27,86 @@ export default function Login({ onLogin, notice }) {
   }
 
   return (
-    <div className="login">
-      <h1>NetraCare</h1>
-      <p className="lede">Book, manage and review eye-clinic appointments.</p>
-      <div className="tabs" role="tablist" aria-label="I am a">
-        {ROLES.map(([r, label]) => (
-          <button key={r} role="tab" aria-selected={role === r} className={role === r ? "on" : ""}
-                  onClick={() => { setRole(r); setError(""); }}>{label}</button>
-        ))}
-      </div>
-      <form onSubmit={submit}>
-        {role === "patient" && (<>
-          <label>Mobile number
-            <input value={mobile} onChange={(e) => setMobile(e.target.value)} inputMode="numeric" autoComplete="tel" placeholder="9000000001" required />
-          </label>
-          <label>Your name
-            <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required />
-          </label>
-          <p className="hint">New here? Enter your mobile number and name and we'll create your record.</p>
-        </>)}
-        {role === "doctor" && (
-          <label>Your name
-            <select value={doctorId} onChange={(e) => setDoctorId(e.target.value)}>
-              {doctors.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-            </select>
-          </label>
-        )}
-        {role === "staff" && (
-          <label>Your name
-            <input value={name} onChange={(e) => setName(e.target.value)} required />
-          </label>
-        )}
-        {error && <p className="refusal" role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? "Logging in…" : "Log in"}</button>
-      </form>
-      <p className="fine">Classroom project: logins are not real security. All data is synthetic.</p>
-    </div>
+    <main className="login-page">
+      <aside className="clinic-visual">
+        <div className="visual-copy">
+          <p className="visual-eyebrow">NETRACARE EYE CLINIC</p>
+          <h2>Care that keeps your world in focus.</h2>
+          <p>Thoughtful eye care, with a clearer view at every visit.</p>
+        </div>
+        <svg className="eye-art" viewBox="0 0 540 360" aria-hidden="true">
+          <path
+            className="eye-shape"
+            d="M55 180C105 102 182 55 270 55s165 47 215 125c-50 78-127 125-215 125S105 258 55 180Z"
+          />
+          <circle cx="270" cy="180" r="94" className="iris-ring" />
+          <circle cx="270" cy="180" r="76" className="iris" />
+          <circle cx="270" cy="180" r="39" className="pupil" />
+          <circle cx="245" cy="151" r="15" className="eye-glint" />
+        </svg>
+      </aside>
+      <section className="login">
+        <h1>NetraCare</h1>
+        <p className="lede">Book, manage and review eye-clinic appointments.</p>
+        <div className="tabs" role="tablist" aria-label="Login role">
+          {ROLES.map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={role === value}
+              className={role === value ? "on" : ""}
+              onClick={() => { setRole(value); setError(""); }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <form onSubmit={submit}>
+          {role === "patient" && (<>
+            <label>Mobile number
+              <input
+                type="tel"
+                value={mobile}
+                onChange={(event) => setMobile(event.target.value)}
+                autoComplete="tel"
+                required
+                placeholder="9000000001"
+              />
+            </label>
+            <label>Your name
+              <input
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                autoComplete="name"
+                required
+              />
+            </label>
+            <p className="hint">New here? Enter your mobile number and name and we'll create your record.</p>
+          </>)}
+          {role === "doctor" && (
+            <label>Your name
+              <select value={doctorId} onChange={(event) => setDoctorId(event.target.value)} required>
+                {doctors.map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.name}</option>)}
+              </select>
+            </label>
+          )}
+          {role === "staff" && (
+            <label>Your name
+              <input
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                required
+              />
+            </label>
+          )}
+          {error && <p className="refusal" role="alert">{error}</p>}
+          <button type="submit" className="primary login-submit" disabled={busy}>
+            {busy ? "Logging in…" : "Log in"}
+          </button>
+        </form>
+        <p className="fine">Classroom project: logins are not real security. All data is synthetic.</p>
+      </section>
+    </main>
   );
 }

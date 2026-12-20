@@ -4,3 +4,10 @@ backend/*.py[cod]
 backend/.pytest_cache/
 backend/*.db
 frontend/node_modules/
+.env
+backend/.env
+.env.*
+!.env.example
+!backend/.env.example
+frontend/.claude
+frontend/.agents
