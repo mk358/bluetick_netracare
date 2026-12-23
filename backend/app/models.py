@@ -71,5 +71,6 @@ class UrgentCase(SQLModel, table=True):
     reason: str
     category: str
     why: str
+    source: str = "appointment"
     created_at: NaiveDatetime = Field(default_factory=dt.datetime.now)
     seen_at: Optional[NaiveDatetime] = None

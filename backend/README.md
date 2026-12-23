@@ -32,6 +32,16 @@ python -m pytest -q
 ```
 Tests use stand-in CSVs in `tests/fixtures/` (NOT the real data pack).
 
+## Patient chat (R3/R4)
+Copy data pack 3 into `data-pack-03/`, configure `GEMINI_API_KEY`, then build the clinic index
+from the backend directory with `python build_index.py`. Patients can call `POST /chat` with a
+message (up to 500 characters) and the last six `{role, content}` conversation messages.
+Conversation history is held only in the patient's browser and is not saved to the database.
+
+The backend checks each original message for red flags before rewriting it or running retrieval.
+A flagged chat message returns the fixed emergency response and creates an unseen Staff urgent
+case marked `From chat`. If the red-flag check fails, the backend does not answer the message.
+
 ## Layout
 - `app/models.py`  tables: doctor, doctorspeciality, weeklyschedule, holiday, patient, appointment
 - `app/loader.py`  CSV loader (repeatable; never touches appointments)

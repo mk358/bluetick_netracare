@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api.js";
+import SearchDebug from "./SearchDebug.jsx";
 import { toDateStr } from "./format.js";
 import BookingForm from "./BookingForm.jsx";
 import AppointmentsTable from "./AppointmentsTable.jsx";
@@ -92,12 +93,14 @@ export default function StaffView() {
           <div className="urgent-case" key={caseRow.id}>
             <strong>{caseRow.patient_name}</strong>
             <span className="urgent-tag">{caseRow.category}</span>
+            {caseRow.source === "chat" && <span className="urgent-tag">From chat</span>}
             <p>{caseRow.reason}</p>
             <p className="muted">{caseRow.why}</p>
             <button className="primary small" type="button" onClick={() => markSeen(caseRow)}>Mark seen</button>
           </div>
         ))}
       </section>
+      <SearchDebug />
       <div>
         <PatientPicker patient={patient} onPick={setPatient} />
         {patient && doctors.length > 0 && (

@@ -9,7 +9,7 @@ from typing import Literal, Optional
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlmodel import Session, col, or_, select
 
 from . import config, rules
@@ -24,6 +24,7 @@ from .llm import (
     get_fact_of_the_day,
     summarize_patient,
 )
+from . import rag
 from .models import (
     Appointment,
     Doctor,
@@ -97,6 +98,109 @@ def login(body: LoginIn, s: Session = Depends(get_session)):
     token = secrets.token_hex(16)
     SESSIONS[token] = user
     return {"token": token, **user}
+
+
+class ChatHistoryMessage(BaseModel):
+    role: Literal["patient", "assistant"]
+    content: str
+
+
+class ChatIn(BaseModel):
+    message: str
+    history: list[ChatHistoryMessage] = Field(default_factory=list)
+
+
+@app.post("/chat")
+def chat(body: ChatIn, user: dict = Depends(current_user), s: Session = Depends(get_session)):
+    if user["role"] != "patient":
+        raise rules.RuleViolation(
+            "not_allowed",
+            "Only patients can use the chat.",
+            403,
+        )
+
+    message = body.message.strip()
+    if not message:
+        raise HTTPException(422, "Enter a message.")
+    if len(message) > 500:
+        raise HTTPException(422, "Messages must be 500 characters or fewer.")
+
+    try:
+        red_flag = check_red_flags(message)
+    except Exception:
+        raise HTTPException(
+            503,
+            "We couldn't check your message just now. Please try again, "
+            "or call the clinic if it's urgent.",
+        )
+
+    if red_flag.red_flag:
+        if red_flag.category is None:
+            raise HTTPException(
+                503,
+                "We couldn't check your message just now. Please try again, "
+                "or call the clinic if it's urgent.",
+            )
+        urgent = UrgentCase(
+            patient_id=user["id"],
+            reason=message,
+            category=red_flag.category,
+            why=red_flag.why,
+            source="chat",
+        )
+        s.add(urgent)
+        s.commit()
+        return {
+            "answer": EMERGENCY_RESPONSE,
+            "sources": [],
+            "emergency": True,
+        }
+
+    history = [item.model_dump() for item in body.history[-6:]]
+    try:
+        rewritten = rag.rewrite_question(history, message)
+        _, _, hybrid, _ = rag.make_retrievers()
+        retrieved = rag.retrieve_hybrid(rewritten, hybrid)
+        result = rag.answer_question(rewritten, history, retrieved)
+        validated = rag.validate_answer(result, retrieved)
+    except Exception:
+        raise HTTPException(
+            503,
+            "Sorry, I can't answer just now. Please try again, "
+            "or ask Staff at the front desk.",
+        )
+
+    if validated is None:
+        return {
+            "answer": (
+                "I don't know. Our clinic documents don't cover that. "
+                "Please ask Staff at the front desk."
+            ),
+            "sources": [],
+            "emergency": False,
+        }
+
+    answer, sources = validated
+    return {
+        "answer": answer,
+        "sources": sources,
+        "emergency": False,
+    }
+
+
+@app.get("/staff/search-debug")
+def staff_search_debug(q: str = "", user: dict = Depends(current_user)):
+    rules.check_staff(user)
+    query = q.strip()
+    if not query:
+        raise HTTPException(422, "Enter a search question.")
+    try:
+        return rag.search_debug(query)
+    except Exception:
+        raise HTTPException(
+            503,
+            "Sorry, search is unavailable just now. Please build the RAG index and try again.",
+        )
 
 
 @app.get("/fact-of-the-day")
@@ -316,6 +420,7 @@ def urgent_cases(user: dict = Depends(current_user), s: Session = Depends(get_se
             "reason": case.reason,
             "category": case.category,
             "why": case.why,
+            "source": case.source,
             "created_at": case.created_at.isoformat(),
         })
     return out

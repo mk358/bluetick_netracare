@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api.js";
 import BookingForm from "./BookingForm.jsx";
 import AppointmentsTable from "./AppointmentsTable.jsx";
+import ChatPanel from "./ChatPanel.jsx";
 
 export default function PatientView() {
   const [doctors, setDoctors] = useState([]);
@@ -66,6 +67,7 @@ export default function PatientView() {
         <AppointmentsTable rows={mine} show={["doctor"]} empty="You have no appointments yet. Pick a doctor and a time to book one."
           actions={(a) => a.status === "booked" && <button className="link danger" onClick={() => cancel(a)}>Cancel</button>} />
       </section>
+      <ChatPanel />
     </div>
   );
 }

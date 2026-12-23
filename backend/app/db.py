@@ -23,6 +23,11 @@ def init_db() -> None:
         patient_columns = columns("patient")
         if "year_of_birth" not in patient_columns:
             conn.execute(text("ALTER TABLE patient ADD COLUMN year_of_birth INTEGER"))
+        urgent_case_columns = columns("urgentcase")
+        if "source" not in urgent_case_columns:
+            conn.execute(text(
+                "ALTER TABLE urgentcase ADD COLUMN source VARCHAR NOT NULL DEFAULT 'appointment'"
+            ))
         conn.execute(text(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_active_slot ON appointment (doctor_id, start_at) "
             "WHERE status IN ('booked','completed')"))
